@@ -35,7 +35,9 @@ try{
   await tik('#vard2 [data-v=bitir]');await bek(1500);foto('4-bitir');
   bekle(parseFloat((await js(`document.getElementById('f-km').value`)).replace(',','.'))>.5,'Km forma yazıldı');
   await js(`document.getElementById('f-kazanc').value='1500';document.querySelector('#f [type=submit]').click()`);await bek(800);foto('5-gun');
-  sh(`adb shell am force-stop ${P}`);ac();await bagla();await tik('nav [data-t=harita]');await bek(9000);foto('6-yeniden');
+  sh(`adb shell am force-stop ${P}`);ac();await bagla();await bek(3000);await tik('nav [data-t=harita]');await bek(9000);foto('6-yeniden');
   bekle(await js(`!document.getElementById('huc').hidden`),'Rota kapat aç sonrası duruyor');
 }catch(e){console.error(e);process.exitCode=1;try{foto('hata');console.log(sh(`adb logcat -d -t 300`))}catch{}}
+// Görüntüler kayda da yazılır.
+try{sh(`cd cikti && for f in *.png; do convert $f -resize 390x -quality 72 $f.jpg; done`);for(const f of sh('ls cikti/*.jpg').split('\n'))console.log('RESIM',f,sh(`base64 -w0 ${f}`))}catch(e){console.log(e.message)}
 process.exit();
