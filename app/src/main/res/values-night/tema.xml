@@ -1,0 +1,1 @@
+<resources><style name="Tema" parent="android:Theme.Material.NoActionBar"><item name="android:windowBackground">@color/zemin</item></style><color name="zemin">#1c1f23</color></resources>

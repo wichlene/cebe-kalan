@@ -1,0 +1,53 @@
+plugins { id 'com.android.application' }
+
+def surum = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+def depo = System.getenv('GITHUB_REPOSITORY') ?: ''
+// Android kodu değişip yeni web sayfası buna ihtiyaç duyarsa hem bunu hem web/kabuk.txt'yi artır.
+def kabuk = 1
+
+android {
+    namespace 'com.cebekalan.app'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.cebekalan.app'
+        minSdk 26
+        targetSdk 36
+        versionCode surum
+        versionName "1.0.${surum}"
+        buildConfigField 'int', 'KABUK', "${kabuk}"
+        // Play sürümünde boş kalır: orada güncellemeyi Play yapar.
+        buildConfigField 'String', 'GUNCELLEME', '""'
+        buildConfigField 'String', 'APK', '""'
+        resValue 'string', 'app_name', 'Cebe Kalan'
+    }
+    buildFeatures { buildConfig true; resValues true }
+    signingConfigs {
+        test { storeFile file('test.keystore'); storePassword 'android'; keyAlias 'test'; keyPassword 'android' }
+        if (System.getenv('ANAHTAR_SIFRE')) {
+            play {
+                storeFile file('play.jks')
+                storePassword System.getenv('ANAHTAR_SIFRE')
+                keyAlias System.getenv('ANAHTAR_ADI')
+                keyPassword System.getenv('ANAHTAR_SIFRE')
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix '.test'
+            signingConfig signingConfigs.test
+            resValue 'string', 'app_name', 'Cebe Kalan Test'
+            if (depo) {
+                buildConfigField 'String', 'GUNCELLEME', "\"https://raw.githubusercontent.com/${depo}/yayin/\""
+                buildConfigField 'String', 'APK', "\"https://github.com/${depo}/releases/download/apk/cebe-kalan.apk\""
+            }
+        }
+        release { if (signingConfigs.findByName('play')) signingConfig signingConfigs.play }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    lint { checkReleaseBuilds false }
+}
+
+// Web sayfasını APK'nın içine koyar; internet olmadan da açılır.
+def web = tasks.register('webKopyala', Sync) { from rootProject.file('web'); into 'src/main/assets/web' }
+tasks.named('preBuild') { dependsOn web }

@@ -1,0 +1,47 @@
+name: Derle ve yayınla
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: yayin
+jobs:
+  derle:
+    runs-on: ubuntu-latest
+    env:
+      PLAY_ANAHTAR: ${{ secrets.PLAY_ANAHTAR }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sayfa hatasız açılıyor mu
+        run: bash kontrol.sh
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 8.11.1 }
+      - name: Test APK
+        run: gradle --no-daemon assembleDebug && cp app/build/outputs/apk/debug/app-debug.apk cebe-kalan.apk
+      - name: APK'yı yayınla
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release view apk >/dev/null 2>&1 || gh release create apk --target "$GITHUB_SHA" -t "Test APK" -n "Bir kez kur. Sonraki sürümler uygulamanın içine iner."
+          gh release upload apk cebe-kalan.apk --clobber
+      - name: Uygulama içi güncellemeyi yayınla
+        run: |
+          N=$GITHUB_RUN_NUMBER; D=$(mktemp -d)
+          cp web/index.html "$D/web-$N.html"
+          SHA=$(sha256sum web/index.html | cut -d' ' -f1)
+          printf '{"surum":%s,"kabuk":%s,"sha256":"%s"}\n' "$N" "$(tr -dc 0-9 < web/kabuk.txt)" "$SHA" > "$D/surum.json"
+          cd "$D" && git init -q -b yayin && git add .
+          git -c user.name=derle -c user.email=derle@users.noreply.github.com commit -qm "Sürüm $N"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY.git" yayin
+      - name: Play Store paketi
+        if: env.PLAY_ANAHTAR != ''
+        env:
+          ANAHTAR_SIFRE: ${{ secrets.ANAHTAR_SIFRE }}
+          ANAHTAR_ADI: ${{ secrets.ANAHTAR_ADI }}
+        run: echo "$PLAY_ANAHTAR" | base64 -d > app/play.jks && gradle --no-daemon bundleRelease
+      - uses: actions/upload-artifact@v4
+        if: env.PLAY_ANAHTAR != ''
+        with: { name: play-store-aab, path: app/build/outputs/bundle/release/*.aab }
