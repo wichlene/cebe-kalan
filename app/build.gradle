@@ -3,7 +3,7 @@ plugins { id 'com.android.application' }
 def surum = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
 def depo = System.getenv('GITHUB_REPOSITORY') ?: ''
 // Android kodu değişip yeni web sayfası buna ihtiyaç duyarsa hem bunu hem web/kabuk.txt'yi artır.
-def kabuk = 1
+def kabuk = 2
 
 android {
     namespace 'com.cebekalan.app'

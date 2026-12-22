@@ -1,16 +1,20 @@
 package com.cebekalan.app;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.location.LocationManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -31,10 +35,14 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * Web sayfasını gösteren ince kabuk. Sayfa APK'nın içinden ya da indirilen daha yeni
@@ -43,6 +51,8 @@ import java.util.Collections;
 public class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
     private static final String ADRES = "https://" + HOST + "/index.html";
+    /** Yalnızca harita görüntüleri dışarıdan yüklenir. */
+    private static final Set<String> HARITA = new HashSet<>(Arrays.asList("tiles.openfreemap.org"));
     private static final int EN_FAZLA = 5 * 1024 * 1024;
 
     private SharedPreferences ayar;
@@ -56,6 +66,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         ayar = getSharedPreferences("guncelleme", MODE_PRIVATE);
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
         web = new WebView(this);
         web.setBackgroundColor(getColor(R.color.zemin));
         web.getSettings().setJavaScriptEnabled(true);
@@ -166,6 +177,58 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void takipBasla() {
+            runOnUiThread(MainActivity.this::takipBasla);
+        }
+
+        @JavascriptInterface
+        public String takipDurum() {
+            long id = TakipServis.ayar(MainActivity.this).getLong("id", 0);
+            if (id == 0) return "{\"acik\":false}";
+            TakipServis s = TakipServis.calisan;
+            double km = s != null ? s.km() : TakipServis.uzunluk(TakipServis.dosya(MainActivity.this, id)) / 1000;
+            return "{\"acik\":true,\"id\":" + id + ",\"km\":" + km + ",\"nokta\":" + (s == null ? 0 : s.nokta()) + "}";
+        }
+
+        @JavascriptInterface
+        public String takipBitir() {
+            String d = takipDurum();
+            TakipServis.ayar(MainActivity.this).edit().putLong("id", 0).commit();
+            stopService(new Intent(MainActivity.this, TakipServis.class));
+            return d;
+        }
+
+        /** Rotanın "zaman,enlem,boylam" satırları. */
+        @JavascriptInterface
+        public String iz(String id) {
+            if (!id.matches("\\d{1,18}")) return "";
+            StringBuilder b = new StringBuilder();
+            try (InputStreamReader o = new InputStreamReader(new FileInputStream(TakipServis.dosya(MainActivity.this, Long.parseLong(id))), "UTF-8")) {
+                char[] t = new char[16384];
+                for (int n; (n = o.read(t)) > 0; ) b.append(t, 0, n);
+            } catch (IOException e) {
+                return "";
+            }
+            return b.toString();
+        }
+
+        /** Listede olmayan rotaları siler. Açık vardiyaya dokunmaz. */
+        @JavascriptInterface
+        public void izTemizle(String kalacak) {
+            Set<String> k = new HashSet<>(Arrays.asList(kalacak.split(",")));
+            k.add(String.valueOf(TakipServis.ayar(MainActivity.this).getLong("id", 0)));
+            File[] l = TakipServis.klasor(MainActivity.this).listFiles();
+            if (l != null) for (File f : l) if (!k.contains(f.getName().replace(".csv", ""))) f.delete();
+        }
+
+        @JavascriptInterface
+        public void ayarAc(String tur) {
+            runOnUiThread(() -> ac("gps".equals(tur)
+                    ? new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                    : new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))));
+        }
+
+        @JavascriptInterface
         public void paylas(String metin) {
             runOnUiThread(() -> startActivity(Intent.createChooser(
                     new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, metin), null)));
@@ -176,12 +239,17 @@ public class MainActivity extends Activity {
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
             String yol = r.getUrl().getPath();
+            if ("https".equals(r.getUrl().getScheme()) && HARITA.contains(r.getUrl().getHost())) return null;
+            if ("blob".equals(r.getUrl().getScheme()) || "data".equals(r.getUrl().getScheme())) return null;
             if (HOST.equals(r.getUrl().getHost()) && yol != null) {
                 try {
                     if (yol.equals("/index.html")) {
                         int s = acik;
                         InputStream g = s > 0 ? new FileInputStream(dosya(s)) : getAssets().open("web/index.html");
                         return cevap(200, "text/html", g);
+                    }
+                    if (yol.matches("/lib/[a-z0-9-]+\\.(js|css)")) {
+                        return cevap(200, yol.endsWith("js") ? "text/javascript" : "text/css", getAssets().open("web" + yol));
                     }
                     if (yol.matches("/fonts/[a-z0-9-]+\\.woff2")) {
                         return cevap(200, "font/woff2", getAssets().open("web" + yol));
@@ -200,7 +268,63 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-            return !HOST.equals(r.getUrl().getHost());
+            Uri u = r.getUrl();
+            if (HOST.equals(u.getHost())) return false;
+            if ("https".equals(u.getScheme())) ac(new Intent(Intent.ACTION_VIEW, u));
+            return true;
+        }
+    }
+
+    private void ac(Intent i) {
+        try {
+            startActivity(i);
+        } catch (android.content.ActivityNotFoundException e) {
+            // Açacak uygulama yoksa yapılacak bir şey yok.
+        }
+    }
+
+    // ---- Vardiya takibi ----
+
+    private boolean konumIzni() {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void takipBasla() {
+        if (!konumIzni()) {
+            String[] l = Build.VERSION.SDK_INT >= 33
+                    ? new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.POST_NOTIFICATIONS}
+                    : new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION};
+            requestPermissions(l, 1);
+            return;
+        }
+        if (!getSystemService(LocationManager.class).isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            sayfaya("takipOldu('gps')");
+            return;
+        }
+        SharedPreferences t = TakipServis.ayar(this);
+        if (t.getLong("id", 0) == 0) t.edit().putLong("id", System.currentTimeMillis()).commit();
+        startForegroundService(new Intent(this, TakipServis.class));
+        sayfaya("takipOldu('basladi')");
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int kod, String[] izin, int[] sonuc) {
+        super.onRequestPermissionsResult(kod, izin, sonuc);
+        if (kod != 1) return;
+        if (konumIzni()) takipBasla();
+        else sayfaya("takipOldu('izin')");
+    }
+
+    private void sayfaya(String js) {
+        web.evaluateJavascript("window.takipOldu&&" + js, null);
+    }
+
+    /** Sistem takibi kapattıysa uygulama açılınca kaldığı yerden sürdürür. */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (TakipServis.ayar(this).getLong("id", 0) != 0 && TakipServis.calisan == null && konumIzni()) {
+            startForegroundService(new Intent(this, TakipServis.class));
         }
     }
 
@@ -275,8 +399,7 @@ public class MainActivity extends Activity {
         if (isFinishing() || isDestroyed()) return;
         new AlertDialog.Builder(this)
                 .setMessage("Bu güncelleme için uygulamanın yeniden kurulması gerekiyor. Kayıtların silinmez.")
-                .setPositiveButton("İndir", (d, w) ->
-                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(BuildConfig.APK))))
+                .setPositiveButton("İndir", (d, w) -> ac(new Intent(Intent.ACTION_VIEW, Uri.parse(BuildConfig.APK))))
                 .setNegativeButton("Sonra", null)
                 .show();
     }
